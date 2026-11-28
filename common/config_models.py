@@ -641,6 +641,16 @@ class ModelConfig(BaseConfigModel):
             "reasoning and tool format settings."
         ),
     )
+    inkling: Optional[bool] = Field(
+        None,
+        description=(
+            "Parse responses in the Inkling 2 message format.\n"
+            "Auto-detected from the model's special tokens by default; set to\n"
+            "true or false to override. Setting 'tool_format: inkling' is\n"
+            "equivalent to setting this to true. When active, supersedes the\n"
+            "reasoning and tool format settings."
+        ),
+    )
 
     _metadata: Metadata = PrivateAttr(Metadata())
     model_config = ConfigDict(protected_namespaces=())
@@ -909,6 +919,19 @@ class MemoryConfig(BaseConfigModel):
             "cache keeps along a chain of cached pages (default: 4096). A resumed prompt\n"
             "replays at most this many tokens. Checkpoints take far more space than\n"
             "pages on hybrid models. 0 keeps every checkpoint."
+        ),
+        ge=0,
+    )
+    disk_cache_write_interval: Optional[float] = Field(
+        0.0,
+        description=(
+            "While generating, also queue the complete pages of the running requests\n"
+            "for the disk cache every this many seconds, so a server that crashes\n"
+            "mid-request loses less (default: 0, off). The pages go through the system\n"
+            "memory tier, where they displace cached contexts that only the lower tiers\n"
+            "hold, so this costs prompt cache hits when the running requests outgrow\n"
+            "VRAM. Without it, pages reach the disk when they leave VRAM or when the\n"
+            "server goes idle."
         ),
         ge=0,
     )

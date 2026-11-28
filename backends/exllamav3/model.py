@@ -201,6 +201,8 @@ def disk_cache_kwargs(memory_config) -> dict:
         "disk_cache_size": memory_config.disk_cache_size * 1024**2,
         "disk_cache_flush_on_idle": bool(memory_config.disk_cache_flush_on_idle),
         "disk_cache_checkpoint_interval": memory_config.disk_cache_checkpoint_interval,
+        # The engine defaults to writing behind every 2 seconds; off unless configured
+        "disk_cache_write_interval": float(memory_config.disk_cache_write_interval or 0.0),
     }
 
 
@@ -243,6 +245,7 @@ class ExllamaV3Container:
     tool_format: Optional[str] = None
     harmony: bool = False
     muse_glimmer: bool = False
+    inkling: bool = False
     reasoning_budget_tokens: Optional[int] = None
     reasoning_budget_message: Optional[str] = None
 
@@ -860,10 +863,50 @@ class ExllamaV3Container:
                     "settings in the model config; they will be ignored."
                 )
 
-        # Resolve "auto" reasoning tokens. Harmony and Glimmer carry reasoning
-        # in their message structure, so tags don't apply there
+        # Inkling 2 message format: likewise baked into the special tokens,
+        # none of which the other two formats share
+        inkling = kwargs.get("inkling")
+        if self.tool_format in ("inkling", "inkling2"):
+            # Inkling isn't a tag-based tool format; selecting it as one
+            # enables full Inkling parsing
+            if inkling is False:
+                xlogger.warning(
+                    f"tool_format: {self.tool_format} has no effect when "
+                    "inkling is set to false; tool calls will not be parsed."
+                )
+            else:
+                inkling = True
+        if inkling is None:
+            inkling = all(
+                self.tokenizer.single_id(token) is not None
+                for token in (
+                    "<|message_model|>",
+                    "<|content_text|>",
+                    "<|end_message|>",
+                    "<|content_model_end_sampling|>",
+                )
+            )
+        if inkling and (self.harmony or self.muse_glimmer):
+            xlogger.warning(
+                "inkling is enabled along with another message format; using "
+                f"{'Harmony' if self.harmony else 'Muse Glimmer'} and ignoring inkling."
+            )
+            inkling = False
+        self.inkling = bool(inkling)
+        if self.inkling:
+            xlogger.info("Using the Inkling 2 format for reasoning and tool call parsing.")
+            if self.reasoning_explicit or (
+                self.tool_format and self.tool_format not in ("inkling", "inkling2")
+            ):
+                xlogger.warning(
+                    "Inkling supersedes the reasoning and tool format settings "
+                    "in the model config; they will be ignored."
+                )
+
+        # Resolve "auto" reasoning tokens. Harmony, Glimmer and Inkling carry
+        # reasoning in their message structure, so tags don't apply there
         reasoning_evidence = "config"
-        if self.harmony or self.muse_glimmer:
+        if self.harmony or self.muse_glimmer or self.inkling:
             self.reasoning_start_token = None
             self.reasoning_end_token = None
         elif self.reasoning and not self.reasoning_explicit:
@@ -885,6 +928,8 @@ class ExllamaV3Container:
             summary = "Harmony message format"
         elif self.muse_glimmer:
             summary = "Muse Glimmer message format"
+        elif self.inkling:
+            summary = "Inkling 2 message format"
         else:
             parts = []
             if self.tool_format:
@@ -902,6 +947,21 @@ class ExllamaV3Container:
         xlogger.info(f"Response parsing: {summary}")
 
         return self
+
+    @property
+    def draft_loads_separately(self) -> bool:
+        """
+        True when the draft model has a load of its own, ahead of the main
+        model's. A drafter that reads the target's cache layers in place (Hy4
+        Flash's DFly MTP head, the Gemma4 assistants) loads inside the target's
+        load instead and reports no progress of its own.
+        """
+
+        return bool(
+            self.use_draft_model
+            and self.draft_model is not None
+            and not self.draft_model.caps.get("load_with_target")
+        )
 
     # Enforce a multiple of 256 for cache size
     # Overestimate to ensure that the cache isn't below max_seq_len
@@ -1220,12 +1280,7 @@ class ExllamaV3Container:
                 if value:
                     yield value
 
-        if self.draft_model is not None and self.draft_model.caps.get("load_with_target"):
-            xlogger.info(
-                f"Draft model {self.draft_model_dir} loads with its target model, "
-                "skipping its standalone load"
-            )
-        elif self.use_draft_model:
+        if self.draft_loads_separately:
             for value in self.draft_model.load_gen(
                 reserve_per_device=(
                     None if (self.gpu_split or self.draft_gpu_split) else self.autosplit_reserve
@@ -1235,6 +1290,11 @@ class ExllamaV3Container:
             ):
                 if value:
                     yield value
+        elif self.use_draft_model:
+            xlogger.info(
+                f"Draft model {self.draft_model_dir} loads with its target model, "
+                "skipping its standalone load"
+            )
 
         # Without a manual split the engine autosplits with the reserve, over
         # however many devices are visible
@@ -2462,7 +2522,7 @@ class ExllamaV3Container:
         constrained = params.json_schema or params.regex_pattern or params.grammar_string
         if constrained and channel_parser:
             grammar_handler.gate = MessageGate(
-                message_token=self.tokenizer.single_id("<|message|>"),
+                message_token=self.tokenizer.single_id(channel_parser.CONTENT_OPENER),
                 boundary_tokens=frozenset(
                     self.tokenizer.single_id(token) for token in channel_parser.structural_tokens
                 ),
