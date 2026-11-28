@@ -39,6 +39,17 @@ def qwen_call(name, params, wrapped=True):
     return f"{LT}tool_call{GT}\n{block}\n{LT}/tool_call{GT}" if wrapped else block
 
 
+# Declared string values whose surrounding whitespace is content (PR #531): the
+# template's one framing newline on each side is all the parser may remove
+WHITESPACE_VALUES = [
+    "    indented\n        more\n",
+    "line\n\n",
+    "\n",
+    "   ",
+    "",
+]
+
+
 class ParamTypesTests(unittest.TestCase):
     def test_from_dicts_and_models(self):
         expected = {
@@ -61,6 +72,13 @@ class ParamTypesTests(unittest.TestCase):
         self.assertEqual(coerce_param_value("true", "string"), "true")
         self.assertEqual(coerce_param_value("123", "integer"), 123)
         self.assertEqual(coerce_param_value("not a number", "integer"), "not a number")
+        # A declared boolean accepts the Python spellings too; other types and untyped values stay
+        self.assertIs(coerce_param_value("True", "boolean"), True)
+        self.assertIs(coerce_param_value("\nFalse\n", "boolean"), False)
+        self.assertIs(coerce_param_value("true", "boolean"), True)
+        self.assertEqual(coerce_param_value("yes", "boolean"), "yes")
+        self.assertEqual(coerce_param_value("True", "string"), "True")
+        self.assertEqual(coerce_param_value("True"), "True")
         # Untyped: the old guess
         self.assertEqual(coerce_param_value("123"), 123)
         self.assertEqual(coerce_param_value("123 apples"), "123 apples")
@@ -94,6 +112,16 @@ class TypedParsingTests(unittest.TestCase):
             json.loads(call.function.arguments)["content"], {"name": "demo", "private": True}
         )
 
+    def test_qwen_string_parameter_keeps_its_whitespace(self):
+        types = param_types_from_tools(TOOLS)
+        for content in WHITESPACE_VALUES:
+            with self.subTest(content=content):
+                text = qwen_call("write_file", [("content", content), ("mode", " 644 ")])
+                (call,) = qwen3_coder.parse_toolcalls(text, param_types=types)
+                self.assertEqual(
+                    json.loads(call.function.arguments), {"content": content, "mode": 644}
+                )
+
     def test_dispatcher_passes_types_only_where_accepted(self):
         types = param_types_from_tools(TOOLS)
         text = qwen_call("write_file", [("path", "123")])
@@ -120,6 +148,37 @@ class TypedParsingTests(unittest.TestCase):
             self.assertEqual(json.loads(call.function.arguments), {"a": "12"}, module.__name__)
             (call,) = module.parse_toolcalls(text)
             self.assertEqual(json.loads(call.function.arguments), {"a": 12}, module.__name__)
+
+    def test_unframed_formats_keep_string_whitespace_exactly(self):
+        """GLM-4.5, Hy3/Hy4 and MiniMax M2 write values with nothing around them,
+        so every edge newline and space of a declared string is the model's."""
+
+        def minimax(value, number):
+            return (
+                f'{LT}minimax:tool_call{GT}{LT}invoke name="f"{GT}'
+                f'{LT}parameter name="a"{GT}{value}{LT}/parameter{GT}'
+                f'{LT}parameter name="n"{GT}{number}{LT}/parameter{GT}'
+                f"{LT}/invoke{GT}{LT}/minimax:tool_call{GT}"
+            )
+
+        def kv(suffix=""):
+            def render(value, number):
+                tag = lambda name: f"{LT}{name}{suffix}{GT}"  # noqa: E731
+                pairs = (
+                    f"{tag('arg_key')}a{tag('/arg_key')}{tag('arg_value')}{value}{tag('/arg_value')}"
+                    f"{tag('arg_key')}n{tag('/arg_key')}{tag('arg_value')}{number}{tag('/arg_value')}"
+                )
+                return f"{tag('tool_call')}f{pairs}{tag('/tool_call')}"
+
+            return render
+
+        types = {"f": {"a": "string", "n": "integer"}}
+        formats = ((minimax_m2, minimax), (glm4_5, kv()), (hy3, kv(":opensource")))
+        for module, render in formats:
+            for value in WHITESPACE_VALUES + ["\n  framed by the model  \n"]:
+                with self.subTest(format=module.__name__, value=value):
+                    (call,) = module.parse_toolcalls(render(value, " 7\n"), param_types=types)
+                    self.assertEqual(json.loads(call.function.arguments), {"a": value, "n": 7})
 
 
 def stream(text, param_types, n=3):
@@ -173,6 +232,14 @@ class TypedStreamingTests(unittest.TestCase):
         expected = qwen3_coder.parse_toolcalls(text, param_types=self.types)[0].function.arguments
         self.assertEqual(assembled[0]["args"], expected)
         self.assertEqual(json.loads(expected), {"mode": 644, "meta": {"a": [1, 2]}})
+
+    def test_declared_string_streams_its_whitespace(self):
+        for content in WHITESPACE_VALUES:
+            text = qwen_call("write_file", [("content", content)])
+            for n in (1, 3, len(text)):
+                with self.subTest(content=content, chunk=n):
+                    _, _, assembled = stream(text, self.types, n)
+                    self.assertEqual(json.loads(assembled[0]["args"]), {"content": content})
 
     def test_verify_agrees_with_the_typed_parse(self):
         text = qwen_call("write_file", [("path", "123"), ("mode", "7")])

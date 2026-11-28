@@ -202,6 +202,7 @@ class ModelLoadRequest(_WarnOnUnknownFields):
     vision: Optional[bool] = None
     vision_offload: Optional[bool] = None
     sampling: Optional[dict] = None
+    use_generation_config: Optional[bool] = None
     warmup: Optional[bool] = None
 
     # Memory and offload
@@ -232,6 +233,7 @@ class ModelLoadRequest(_WarnOnUnknownFields):
     )
     harmony: Optional[bool] = None
     muse_glimmer: Optional[bool] = None
+    inkling: Optional[bool] = None
 
     # Non-config arguments
     draft_model: Optional[DraftModelLoadRequest] = None

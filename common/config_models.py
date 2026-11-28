@@ -520,6 +520,17 @@ class ModelConfig(BaseConfigModel):
             "an override is forced."
         ),
     )
+    use_generation_config: Optional[bool] = Field(
+        False,
+        description=(
+            "Take fallback sampling values from the model's generation_config.json "
+            "(default: False).\n"
+            "The temperature, top_k, top_p, min_p and repetition_penalty it sets apply to\n"
+            "requests that omit them, ahead of the global sampling section; parameters\n"
+            "the file doesn't set keep those fallbacks. do_sample: false means greedy\n"
+            "decoding. This model's own sampling section still wins over the file."
+        ),
+    )
     template_vars_default: dict = Field(
         {},
         description=(
@@ -626,6 +637,16 @@ class ModelConfig(BaseConfigModel):
             "Parse responses in the Muse Glimmer message format.\n"
             "Auto-detected from the model's special tokens by default; set to\n"
             "true or false to override. Setting 'tool_format: muse_glimmer' is\n"
+            "equivalent to setting this to true. When active, supersedes the\n"
+            "reasoning and tool format settings."
+        ),
+    )
+    inkling: Optional[bool] = Field(
+        None,
+        description=(
+            "Parse responses in the Inkling 2 message format.\n"
+            "Auto-detected from the model's special tokens by default; set to\n"
+            "true or false to override. Setting 'tool_format: inkling' is\n"
             "equivalent to setting this to true. When active, supersedes the\n"
             "reasoning and tool format settings."
         ),
@@ -783,7 +804,7 @@ class SamplingConfig(BaseConfigModel):
             "This overrides default fallbacks for sampler values "
             "that are passed to the API.\n"
             "NOTE: safe_defaults provides llama.cpp-style fallbacks (temperature 0.8, "
-            "top_k 40, top_p 0.95, min_p 0.05)\n"
+            "top_k 40, top_p 0.95, min_p 0.05, temperature applied last)\n"
             "for frontends that don't send sampling parameters. Leaving this blank "
             "means no fallbacks at all.\n"
             "Individual overrides can also be written directly in this section\n"
@@ -898,6 +919,19 @@ class MemoryConfig(BaseConfigModel):
             "cache keeps along a chain of cached pages (default: 4096). A resumed prompt\n"
             "replays at most this many tokens. Checkpoints take far more space than\n"
             "pages on hybrid models. 0 keeps every checkpoint."
+        ),
+        ge=0,
+    )
+    disk_cache_write_interval: Optional[float] = Field(
+        0.0,
+        description=(
+            "While generating, also queue the complete pages of the running requests\n"
+            "for the disk cache every this many seconds, so a server that crashes\n"
+            "mid-request loses less (default: 0, off). The pages go through the system\n"
+            "memory tier, where they displace cached contexts that only the lower tiers\n"
+            "hold, so this costs prompt cache hits when the running requests outgrow\n"
+            "VRAM. Without it, pages reach the disk when they leave VRAM or when the\n"
+            "server goes idle."
         ),
         ge=0,
     )
